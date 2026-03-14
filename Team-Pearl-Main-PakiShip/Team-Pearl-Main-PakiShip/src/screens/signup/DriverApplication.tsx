@@ -2,7 +2,7 @@
 
 import type { FormEvent, ReactNode } from "react";
 import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { handleLoginRedirect } from "@/actions/auth"; // Added for secure routing
 import SignupHeader from "./SignupHeader";
 import styles from "./DriverApplication.module.css";
 
@@ -37,7 +37,6 @@ function formatPhone(digits: string) {
 }
 
 export default function DriverApplication() {
-  const router = useRouter();
   const [currentStep, setCurrentStep] = useState<1 | 2>(1);
   const [fullName, setFullName] = useState("");
   const [birthDate, setBirthDate] = useState("");
@@ -71,18 +70,60 @@ export default function DriverApplication() {
 
   const verificationReady = !!(driverLicenseFront && driverLicenseBack && vehicleFile && selfieFile && acceptedTerms);
 
+  // --- THE NEW ENGINE (API CONNECTION) ---
   async function handleVerificationSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!verificationReady) return;
-    setIsLoading(true); setErrorMessage("");
+    setIsLoading(true); 
+    setErrorMessage("");
 
     try {
+      const formattedPhone = `+63${phoneDigits}`;
+
+      // STEP 1: SUPABASE REGISTRATION
+      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "YOUR_SUPABASE_URL";
+      const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "YOUR_SUPABASE_ANON_KEY";
+
+      const authResponse = await fetch(`${supabaseUrl}/auth/v1/signup`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "apikey": supabaseKey,
+        },
+        body: JSON.stringify({
+          email: email,
+          password: password,
+          full_name: fullName,
+          phone_number: formattedPhone,
+          role: "DRIVER",
+        }),
+      });
+
+      const authData = await authResponse.json();
+
+      if (!authResponse.ok) {
+        throw new Error(authData.msg || authData.error_description || "Supabase Auth Failed");
+      }
+
+      const userId = authData.user?.id || authData.id;
+      if (!userId) {
+        throw new Error("Registration successful, but no User ID received.");
+      }
+
+      // Extract access token for our secure handler
+      const accessToken = authData.access_token || authData.session?.access_token;
+      if (!accessToken) {
+        throw new Error("Registration successful, but no access token received.");
+      }
+
+      // STEP 2: NESTJS PROFILE & FILE UPLOAD
       const formData = new FormData();
+      formData.append("user_id", userId); // Critical parameter for Controller
       formData.append("full_name", fullName);
-      formData.append("phone_number", `+63${phoneDigits}`);
+      formData.append("phone_number", formattedPhone);
       formData.append("role", "DRIVER"); 
       formData.append("terms_accepted_at", new Date().toISOString());
-      formData.append("date_of_birth", birthDate); // Sending to fill scalability field
+      formData.append("date_of_birth", birthDate); 
 
       if (driverLicenseFront) formData.append("driverLicenseFront", driverLicenseFront);
       if (driverLicenseBack) formData.append("driverLicenseBack", driverLicenseBack);
@@ -94,11 +135,14 @@ export default function DriverApplication() {
         body: formData,
       });
 
-      if (!res.ok) throw new Error("Submission failed.");
-      alert("Application Submitted Successfully!");
-      router.push("/signup"); 
+      const resData = await res.json();
+      if (!res.ok) throw new Error(resData.message || "Submission failed.");
+      
+      // STEP 3: REDIRECT VIA SECURE SERVER ACTION
+      await handleLoginRedirect(accessToken);
+      
     } catch (err: any) {
-      setErrorMessage(err.message);
+      setErrorMessage(err.message || "An unexpected error occurred.");
     } finally {
       setIsLoading(false);
     }
@@ -115,7 +159,11 @@ export default function DriverApplication() {
           </div>
 
           <div className={styles.body}>
-            {errorMessage && <p style={{color: 'red', textAlign: 'center'}}>{errorMessage}</p>}
+            {errorMessage && (
+              <div style={{ color: "red", backgroundColor: "#ffe6e6", padding: "10px", borderRadius: "5px", marginBottom: "15px", fontSize: "14px", textAlign: "center" }}>
+                {errorMessage}
+              </div>
+            )}
             
             {currentStep === 1 ? (
               <>
@@ -123,28 +171,28 @@ export default function DriverApplication() {
                 <h1>Personal Details</h1>
                 <form className={styles.formGrid} onSubmit={handlePersonalInfoSubmit}>
                   <Field label="FULL NAME" icon={<PersonIcon />}>
-                    <input type="text" value={fullName} onChange={e => setFullName(e.target.value)} placeholder="Juan dela Cruz" required />
+                    <input type="text" value={fullName} onChange={e => setFullName(e.target.value)} placeholder="Juan dela Cruz" required disabled={isLoading} />
                   </Field>
                   <Field label="DATE OF BIRTH" icon={<CalendarIcon />}>
-                    <input type="date" value={birthDate} onChange={e => setBirthDate(e.target.value)} required />
+                    <input type="date" value={birthDate} onChange={e => setBirthDate(e.target.value)} required disabled={isLoading} />
                   </Field>
                   <label className={styles.fieldBlock}>
                     <span className={styles.label}>PHONE NUMBER</span>
                     <span className={styles.phoneGroup}>
                       <span className={styles.countryCode}>+63</span>
                       <span className={styles.inputShell}>
-                        <input type="text" inputMode="numeric" value={formatPhone(phoneDigits)} onChange={e => setPhoneDigits(e.target.value.replace(/\D/g, "").slice(0, 10))} placeholder="912 345 6789" required />
+                        <input type="text" inputMode="numeric" value={formatPhone(phoneDigits)} onChange={e => setPhoneDigits(e.target.value.replace(/\D/g, "").slice(0, 10))} placeholder="912 345 6789" required disabled={isLoading} />
                       </span>
                     </span>
                   </label>
                   <Field label="EMAIL" icon={<MailIcon />}>
-                    <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="juan@example.com" required />
+                    <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="juan@example.com" required disabled={isLoading} />
                   </Field>
-                  <Field label="PASSWORD" icon={<LockIcon />} rightIcon={<button type="button" className={styles.iconButton} onClick={() => setShowPassword(!showPassword)}><EyeIcon /></button>}>
-                    <input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••••" required />
+                  <Field label="PASSWORD" icon={<LockIcon />} rightIcon={<button type="button" className={styles.iconButton} onClick={() => setShowPassword(!showPassword)} disabled={isLoading}><EyeIcon /></button>}>
+                    <input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••••" required disabled={isLoading} />
                   </Field>
-                  <Field label="CONFIRM PASSWORD" icon={<LockIcon />} rightIcon={<button type="button" className={styles.iconButton} onClick={() => setShowConfirmPassword(!showConfirmPassword)}><EyeIcon /></button>}>
-                    <input type={showConfirmPassword ? "text" : "password"} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} placeholder="••••••••" required />
+                  <Field label="CONFIRM PASSWORD" icon={<LockIcon />} rightIcon={<button type="button" className={styles.iconButton} onClick={() => setShowConfirmPassword(!showConfirmPassword)} disabled={isLoading}><EyeIcon /></button>}>
+                    <input type={showConfirmPassword ? "text" : "password"} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} placeholder="••••••••" required disabled={isLoading} />
                   </Field>
                   <button type="submit" className={`${styles.submit} ${isFormComplete ? styles.submitReady : ""}`}>PROCEED TO DOCUMENTS</button>
                 </form>
@@ -158,34 +206,34 @@ export default function DriverApplication() {
                 
                 <label className={styles.uploadLabel}>DRIVER'S LICENSE (FRONT)</label>
                 <label className={styles.uploadBox}>
-                  <input className={styles.hiddenFile} type="file" accept=".jpg,.png" onChange={e => setDriverLicenseFront(e.target.files?.[0] ?? null)} />
+                  <input className={styles.hiddenFile} type="file" accept=".jpg,.png" onChange={e => setDriverLicenseFront(e.target.files?.[0] ?? null)} disabled={isLoading} />
                   <div className={styles.uploadInner}><span className={styles.uploadIcon}><UploadIcon /></span><strong>{driverLicenseFront ? driverLicenseFront.name : "Upload Front"}</strong></div>
                 </label>
 
                 <label className={styles.uploadLabel}>DRIVER'S LICENSE (BACK)</label>
                 <label className={styles.uploadBox}>
-                  <input className={styles.hiddenFile} type="file" accept=".jpg,.png" onChange={e => setDriverLicenseBack(e.target.files?.[0] ?? null)} />
+                  <input className={styles.hiddenFile} type="file" accept=".jpg,.png" onChange={e => setDriverLicenseBack(e.target.files?.[0] ?? null)} disabled={isLoading} />
                   <div className={styles.uploadInner}><span className={styles.uploadIcon}><UploadIcon /></span><strong>{driverLicenseBack ? driverLicenseBack.name : "Upload Back"}</strong></div>
                 </label>
 
                 <label className={styles.uploadLabel}>VEHICLE OR/CR</label>
                 <label className={styles.uploadBox}>
-                  <input className={styles.hiddenFile} type="file" accept=".jpg,.png" onChange={e => setVehicleFile(e.target.files?.[0] ?? null)} />
+                  <input className={styles.hiddenFile} type="file" accept=".jpg,.png" onChange={e => setVehicleFile(e.target.files?.[0] ?? null)} disabled={isLoading} />
                   <div className={styles.uploadInner}><span className={styles.uploadIcon}><UploadIcon /></span><strong>{vehicleFile ? vehicleFile.name : "Upload OR/CR"}</strong></div>
                 </label>
 
                 <label className={styles.uploadLabel}>SELFIE WITH VALID ID</label>
                 <label className={styles.uploadBox}>
-                  <input className={styles.hiddenFile} type="file" accept=".jpg,.png" onChange={e => setSelfieFile(e.target.files?.[0] ?? null)} />
+                  <input className={styles.hiddenFile} type="file" accept=".jpg,.png" onChange={e => setSelfieFile(e.target.files?.[0] ?? null)} disabled={isLoading} />
                   <div className={styles.uploadInner}><span className={styles.uploadIcon}><CameraIcon /></span><strong>{selfieFile ? selfieFile.name : "Upload Selfie"}</strong></div>
                 </label>
 
                 <label className={styles.termsBox}>
-                  <input type="checkbox" checked={acceptedTerms} onChange={e => setAcceptedTerms(e.target.checked)} />
+                  <input type="checkbox" checked={acceptedTerms} onChange={e => setAcceptedTerms(e.target.checked)} disabled={isLoading} />
                   <span>I accept the Terms and Privacy Policy.</span>
                 </label>
 
-                <button type="submit" disabled={isLoading} className={`${styles.submit} ${verificationReady ? styles.submitReady : ""}`}>
+                <button type="submit" disabled={isLoading || !verificationReady} className={`${styles.submit} ${verificationReady ? styles.submitReady : ""}`}>
                   {isLoading ? "UPLOADING..." : "SUBMIT APPLICATION"}
                 </button>
               </form>
