@@ -80,49 +80,35 @@ export default function OperatorApplication() {
       const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
 
       // STEP 1: SUPABASE REGISTRATION
-      // --- STEP 1: SUPABASE REGISTRATION (FIXED) ---
-const authResponse = await fetch(`${supabaseUrl}/auth/v1/signup`, {
-  method: "POST",
-  headers: {
-    "Content-Type": "application/json",
-    "apikey": supabaseKey,
-  },
-  body: JSON.stringify({
-    email: email,
-    password: password,
-    data: { // Supabase expects metadata like full_name inside a 'data' object
-      full_name: fullName,
-      phone_number: formattedPhone,
-      role: "OPERATOR",
-    },
-  }),
-});
+      const authResponse = await fetch(`${supabaseUrl}/auth/v1/signup`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "apikey": supabaseKey,
+        },
+        body: JSON.stringify({
+          email: email,
+          password: password,
+          full_name: fullName,
+          phone_number: formattedPhone,
+          role: "OPERATOR",
+        }),
+      });
 
-const authData = await authResponse.json();
-console.log("Supabase Raw Response:", authData); 
+      const authData = await authResponse.json();
+      console.log("Supabase Raw Response:", authData); // <--- ADD THIS LINE
 
-if (!authResponse.ok) {
-  // Catching specific Supabase error messages
-  const errorMsg = authData.msg || authData.error_description || authData.message || "Supabase Auth Failed";
-  throw new Error(errorMsg);
-}
+      if (!authResponse.ok) {
+        throw new Error(authData.msg || authData.error_description || "Supabase Auth Failed");
+      }
 
-// Robust extraction: Checks top level and nested 'user'/'session'
-const user = authData.user || authData.data?.user || authData;
-const session = authData.session || authData.data?.session;
+      const userId = authData.user?.id || authData.id;
+      const accessToken = authData.access_token || authData.session?.access_token;
+      
+      if (!userId || !accessToken) {
+        throw new Error("Registration successful, but missing User ID or Token.");
+      }
 
-const userId = user?.id;
-const accessToken = session?.access_token || authData.access_token;
-
-// Logic check
-if (!userId) {
-  throw new Error("User was created but no ID was returned.");
-}
-
-if (!accessToken) {
-  // This is the most likely error if 'Confirm Email' is ON in Supabase
-  throw new Error("Registration successful! Please check your email to confirm your account before we can save your profile.");
-}
       // STEP 2: SEND FORMDATA TO NESTJS BACKEND
       const formData = new FormData();
       formData.append("user_id", userId);

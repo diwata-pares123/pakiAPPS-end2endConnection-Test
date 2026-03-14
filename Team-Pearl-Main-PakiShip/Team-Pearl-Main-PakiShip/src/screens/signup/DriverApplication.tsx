@@ -117,8 +117,10 @@ export default function DriverApplication() {
       }
 
       // STEP 2: NESTJS PROFILE & FILE UPLOAD
+      // STEP 2: NESTJS PROFILE & FILE UPLOAD
       const formData = new FormData();
-      formData.append("user_id", userId); // Critical parameter for Controller
+      formData.append("user_id", userId);
+      formData.append("email", email); // <-- ADD THIS: Prisma needs the email!
       formData.append("full_name", fullName);
       formData.append("phone_number", formattedPhone);
       formData.append("role", "DRIVER"); 
@@ -132,12 +134,12 @@ export default function DriverApplication() {
 
       const res = await fetch("http://localhost:3001/api/v1/users/profile", {
         method: "POST",
+        headers: {
+          // <-- ADD THIS: NestJS needs the token to authorize the request
+          "Authorization": `Bearer ${accessToken}` 
+        },
         body: formData,
       });
-
-      const resData = await res.json();
-      if (!res.ok) throw new Error(resData.message || "Submission failed.");
-      
       // STEP 3: REDIRECT VIA SECURE SERVER ACTION
       await handleLoginRedirect(accessToken);
       

@@ -2,11 +2,11 @@
 
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation"; // Added for routing
+import { useRouter } from "next/navigation";
 import SignupHeader from "./SignupHeader";
 import styles from "./CustomerApplication.module.css";
 
-// --- ICONS REMAIN UNCHANGED ---
+// --- ICONS ---
 function PersonIcon() {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -80,7 +80,7 @@ function formatPhone(digits: string) {
 }
 
 export default function CustomerApplication() {
-  const router = useRouter(); // Added router for redirecting
+  const router = useRouter();
 
   const [fullName, setFullName] = useState("");
   const [birthDate, setBirthDate] = useState("");
@@ -92,9 +92,9 @@ export default function CustomerApplication() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [today, setToday] = useState("");
 
-  // --- NEW STATES FOR BACKEND INTEGRATION ---
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [successMessage, setSuccessMessage] = useState("");
 
   useEffect(() => {
     setToday(new Date().toISOString().split("T")[0]);
@@ -112,7 +112,6 @@ export default function CustomerApplication() {
     passwordIsValid &&
     passwordsMatch;
 
-  // --- THE NEW ENGINE (API CONNECTION) ---
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
@@ -122,19 +121,19 @@ export default function CustomerApplication() {
     }
 
     setIsLoading(true);
-    setErrorMessage(""); // Clear old errors
+    setErrorMessage(""); 
+    setSuccessMessage(""); 
 
     try {
-      // Format phone to E.164 format as required by your API docs
       const formattedPhone = `+63${phoneDigits}`;
+      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
-      // ==========================================
-      // STEP 1: SUPABASE REGISTRATION
-      // ==========================================
-      // Note: Replace these with your actual Supabase URL and Anon Key (or use process.env)
-      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "YOUR_SUPABASE_URL";
-      const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "YOUR_SUPABASE_ANON_KEY";
+      if (!supabaseUrl || !supabaseKey) {
+        throw new Error("Supabase environment variables are missing.");
+      }
 
+      // STEP 1: SUPABASE SIGNUP
       const authResponse = await fetch(`${supabaseUrl}/auth/v1/signup`, {
         method: "POST",
         headers: {
@@ -144,52 +143,62 @@ export default function CustomerApplication() {
         body: JSON.stringify({
           email: email,
           password: password,
-          full_name: fullName,
-          phone_number: formattedPhone,
-          role: "CUSTOMER", // Based on your API doc requirements
+          options: {
+            data: {
+              full_name: fullName,
+              phone_number: formattedPhone,
+              role: "CUSTOMER", 
+            }
+          }
         }),
       });
 
       const authData = await authResponse.json();
 
       if (!authResponse.ok) {
-        throw new Error(authData.msg || authData.error_description || "Supabase Auth Failed");
+        throw new Error(authData.msg || authData.error_description || "Registration failed.");
       }
 
-      // Extract the token we need for NestJS
+      // ==========================================
+      // EMAIL CONFIRMATION LOGIC
+      // ==========================================
+      // If Supabase returns an ID but NO access_token, it means an email was sent.
+      const userId = authData.id || authData.user?.id;
       const accessToken = authData.access_token || authData.session?.access_token;
 
-      if (!accessToken) {
-        throw new Error("Registration successful, but no access token received.");
+      if (userId && !accessToken) {
+        setSuccessMessage("Account created! Please check your email inbox to verify your account before logging in.");
+        setIsLoading(false);
+        return; // Success! We stop here so the user can go check their email.
       }
 
       // ==========================================
-      // STEP 2: NESTJS CRITICAL HANDOFF (Profile)
+      // NESTJS SYNC (Only runs if Email Confirmation is OFF)
       // ==========================================
-      const nestResponse = await fetch("http://localhost:3001/api/v1/users/profile", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${accessToken}`, // Passing the token to bypass the Guard
-        },
-        body: JSON.stringify({
-          full_name: fullName,
-          phone_number: formattedPhone,
-          role: "CUSTOMER",
-          terms_accepted_at: new Date().toISOString(), // From your payload specs
-        }),
-      });
+      if (accessToken && userId) {
+        const nestResponse = await fetch("http://localhost:3001/api/v1/users/profile", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${accessToken}`, 
+          },
+          body: JSON.stringify({
+            user_id: userId, 
+            full_name: fullName,
+            email: email,
+            phone_number: formattedPhone,
+            role: "CUSTOMER",
+            terms_accepted_at: new Date().toISOString(), 
+          }),
+        });
 
-      const nestData = await nestResponse.json();
+        if (!nestResponse.ok) {
+          const nestData = await nestResponse.json();
+          throw new Error(nestData.message || "Failed to sync profile with backend.");
+        }
 
-      if (!nestResponse.ok) {
-        throw new Error(nestData.message || "Failed to sync profile with backend.");
+        router.push("/customer/dashboard"); 
       }
-
-      // ==========================================
-      // STEP 3: REDIRECT TO DASHBOARD
-      // ==========================================
-      router.push("/customer/dashboard"); // Replace this with your actual customer homepage path
 
     } catch (error: any) {
       console.error("Registration Error:", error);
@@ -210,10 +219,15 @@ export default function CustomerApplication() {
             Please provide your legal information for account security.
           </p>
 
-          {/* ADDED: Error Message Display */}
           {errorMessage && (
-            <div style={{ color: "red", backgroundColor: "#ffe6e6", padding: "10px", borderRadius: "5px", marginBottom: "15px", fontSize: "14px" }}>
+            <div style={{ color: "#d32f2f", backgroundColor: "#ffebee", padding: "12px", borderRadius: "6px", marginBottom: "20px", fontSize: "14px", fontWeight: "500", border: "1px solid #ef9a9a" }}>
               {errorMessage}
+            </div>
+          )}
+
+          {successMessage && (
+            <div style={{ color: "#1b5e20", backgroundColor: "#e8f5e9", padding: "12px", borderRadius: "6px", marginBottom: "20px", fontSize: "14px", fontWeight: "600", border: "1px solid #c8e6c9" }}>
+              {successMessage}
             </div>
           )}
 
@@ -332,7 +346,6 @@ export default function CustomerApplication() {
               />
             </Field>
 
-            {/* UPDATED: Dynamic Button Text based on isLoading state */}
             <button
               type="submit"
               disabled={isLoading || !isFormComplete}
