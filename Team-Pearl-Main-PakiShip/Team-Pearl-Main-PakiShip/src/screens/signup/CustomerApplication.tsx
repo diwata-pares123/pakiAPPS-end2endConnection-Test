@@ -133,8 +133,21 @@ export default function CustomerApplication() {
         throw new Error("Supabase environment variables are missing.");
       }
 
+      // ==========================================
+      // PRE-CHECK: VERIFY EMAIL & PHONE WITH NESTJS
+      // ==========================================
+      const checkUrl = `http://localhost:3001/api/v1/users/check-user?email=${encodeURIComponent(email)}&phone=${encodeURIComponent(formattedPhone)}`;
+      const userCheckResponse = await fetch(checkUrl);
+      
+      if (!userCheckResponse.ok) {
+        const errorData = await userCheckResponse.json();
+        throw new Error(errorData.message || "This email or phone number is already registered.");
+      }
+
+      // ==========================================
       // STEP 1: SUPABASE SIGNUP
-      const authResponse = await fetch(`${supabaseUrl}/auth/v1/signup`, {
+      // ==========================================
+      const authResponse = await fetch(`${supabaseUrl}/auth/v1/signup?redirect_to=http://localhost:3000/auth/callback`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -143,12 +156,10 @@ export default function CustomerApplication() {
         body: JSON.stringify({
           email: email,
           password: password,
-          options: {
-            data: {
-              full_name: fullName,
-              phone_number: formattedPhone,
-              role: "CUSTOMER", 
-            }
+          data: {
+            full_name: fullName,
+            phone_number: formattedPhone,
+            role: "CUSTOMER", 
           }
         }),
       });
@@ -159,45 +170,42 @@ export default function CustomerApplication() {
         throw new Error(authData.msg || authData.error_description || "Registration failed.");
       }
 
-      // ==========================================
-      // EMAIL CONFIRMATION LOGIC
-      // ==========================================
-      // If Supabase returns an ID but NO access_token, it means an email was sent.
       const userId = authData.id || authData.user?.id;
-      const accessToken = authData.access_token || authData.session?.access_token;
+      if (!userId) throw new Error("Failed to get User ID from Supabase.");
 
-      if (userId && !accessToken) {
-        setSuccessMessage("Account created! Please check your email inbox to verify your account before logging in.");
-        setIsLoading(false);
-        return; // Success! We stop here so the user can go check their email.
+      // ==========================================
+      // STEP 2: IMMEDIATELY SYNC WITH NESTJS
+      // ==========================================
+      const nestResponse = await fetch("http://localhost:3001/api/v1/users/profile", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          user_id: userId, 
+          full_name: fullName,
+          email: email,
+          phone_number: formattedPhone,
+          role: "CUSTOMER",
+          date_of_birth: birthDate, 
+          terms_accepted_at: new Date().toISOString(), 
+        }),
+      });
+
+      if (!nestResponse.ok) {
+        const nestData = await nestResponse.json();
+        throw new Error(nestData.message || "Failed to sync profile with backend.");
       }
 
       // ==========================================
-      // NESTJS SYNC (Only runs if Email Confirmation is OFF)
+      // STEP 3: SUCCESS / CHECK EMAIL
       // ==========================================
-      if (accessToken && userId) {
-        const nestResponse = await fetch("http://localhost:3001/api/v1/users/profile", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${accessToken}`, 
-          },
-          body: JSON.stringify({
-            user_id: userId, 
-            full_name: fullName,
-            email: email,
-            phone_number: formattedPhone,
-            role: "CUSTOMER",
-            terms_accepted_at: new Date().toISOString(), 
-          }),
-        });
+      const accessToken = authData.access_token || authData.session?.access_token;
 
-        if (!nestResponse.ok) {
-          const nestData = await nestResponse.json();
-          throw new Error(nestData.message || "Failed to sync profile with backend.");
-        }
-
+      if (accessToken) {
         router.push("/customer/dashboard"); 
+      } else {
+        setSuccessMessage("Account created! Please check your email inbox to verify your account before logging in.");
       }
 
     } catch (error: any) {

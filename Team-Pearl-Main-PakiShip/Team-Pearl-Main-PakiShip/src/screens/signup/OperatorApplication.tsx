@@ -2,10 +2,11 @@
 
 import type { FormEvent, ReactNode } from "react";
 import { useState } from "react";
-import { handleLoginRedirect } from "@/actions/auth"; // Secured routing action
+import { useRouter } from "next/navigation";
 import SignupHeader from "./SignupHeader";
-import styles from "./DriverApplication.module.css"; // Reusing styles based on your original file
+import styles from "./DriverApplication.module.css"; 
 
+// --- ICONS ---
 function PersonIcon() { return <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M5 20c0-3.4 2.8-6 7-6s7 2.6 7 6" /></svg>; }
 function CalendarIcon() { return <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M3 9h18M8 3v4M16 3v4" /></svg>; }
 function MailIcon() { return <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m4 7 8 6 8-6" /></svg>; }
@@ -35,6 +36,8 @@ function formatPhone(digits: string) {
 }
 
 export default function OperatorApplication() {
+  const router = useRouter();
+
   const [currentStep, setCurrentStep] = useState<1 | 2>(1);
   const [fullName, setFullName] = useState("");
   const [birthDate, setBirthDate] = useState("");
@@ -52,6 +55,7 @@ export default function OperatorApplication() {
   
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [successMessage, setSuccessMessage] = useState("");
 
   const phoneIsValid = phoneDigits.length === 10;
   const emailIsValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(email.trim());
@@ -61,7 +65,10 @@ export default function OperatorApplication() {
 
   function handlePersonalInfoSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!isFormComplete) return;
+    if (!isFormComplete) {
+      setErrorMessage("Please complete all fields correctly.");
+      return;
+    }
     setCurrentStep(2);
   }
 
@@ -71,16 +78,35 @@ export default function OperatorApplication() {
   async function handleVerificationSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!verificationReady) return;
+    
     setIsLoading(true);
     setErrorMessage("");
+    setSuccessMessage("");
 
     try {
       const formattedPhone = `+63${phoneDigits}`;
-      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-      const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
+      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
+      if (!supabaseUrl || !supabaseKey) {
+        throw new Error("Supabase environment variables are missing.");
+      }
+
+      // ==========================================
+      // PRE-CHECK: VERIFY EMAIL & PHONE WITH NESTJS
+      // ==========================================
+      const checkUrl = `http://localhost:3001/api/v1/users/check-user?email=${encodeURIComponent(email)}&phone=${encodeURIComponent(formattedPhone)}`;
+      const userCheckResponse = await fetch(checkUrl);
+      
+      if (!userCheckResponse.ok) {
+        const errorData = await userCheckResponse.json();
+        throw new Error(errorData.message || "This email or phone number is already registered.");
+      }
+
+      // ==========================================
       // STEP 1: SUPABASE REGISTRATION
-      const authResponse = await fetch(`${supabaseUrl}/auth/v1/signup`, {
+      // ==========================================
+      const authResponse = await fetch(`${supabaseUrl}/auth/v1/signup?redirect_to=http://localhost:3000/auth/callback`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -89,70 +115,81 @@ export default function OperatorApplication() {
         body: JSON.stringify({
           email: email,
           password: password,
-          full_name: fullName,
-          phone_number: formattedPhone,
-          role: "OPERATOR",
+          data: {
+            full_name: fullName,
+            phone_number: formattedPhone,
+            role: "OPERATOR", 
+          }
         }),
       });
 
       const authData = await authResponse.json();
-      console.log("Supabase Raw Response:", authData); // <--- ADD THIS LINE
 
       if (!authResponse.ok) {
-        throw new Error(authData.msg || authData.error_description || "Supabase Auth Failed");
+        throw new Error(authData.msg || authData.error_description || "Registration failed.");
       }
 
-      const userId = authData.user?.id || authData.id;
-      const accessToken = authData.access_token || authData.session?.access_token;
-      
-      if (!userId || !accessToken) {
-        throw new Error("Registration successful, but missing User ID or Token.");
-      }
+      // Supabase gives us the ID immediately, even if email confirmation is required!
+      const userId = authData.id || authData.user?.id;
+      if (!userId) throw new Error("Failed to get User ID from Supabase.");
 
-      // STEP 2: SEND FORMDATA TO NESTJS BACKEND
+      // ==========================================
+      // STEP 2: IMMEDIATELY SYNC FILES WITH NESTJS
+      // ==========================================
       const formData = new FormData();
       formData.append("user_id", userId);
       formData.append("full_name", fullName);
-      formData.append("email", email); // <--- ADD THIS LINE HERE
+      formData.append("email", email); 
       formData.append("phone_number", formattedPhone);
       formData.append("role", "OPERATOR");
       formData.append("date_of_birth", birthDate);
       formData.append("terms_accepted_at", new Date().toISOString());
 
-      // Append the actual files (Names must match what the NestJS controller expects!)
+      // Append the actual files
       if (dtiFile) formData.append("dtiFile", dtiFile);
       if (permitFile) formData.append("permitFile", permitFile);
       if (proofFile) formData.append("proofFile", proofFile);
 
       const res = await fetch("http://localhost:3001/api/v1/users/profile", {
         method: "POST",
-        headers: {
-          // ❌ DO NOT set Content-Type here. The browser automatically sets 
-          // 'multipart/form-data' and calculates the boundary for the files!
-          "Authorization": `Bearer ${accessToken}`
-        },
+        // Note: No 'Authorization' header here! NestJS uses the 'user_id' in the FormData.
         body: formData,
       });
 
-      // Catch the dreaded HTML error before trying to parse JSON
       const contentType = res.headers.get("content-type");
       if (!contentType || !contentType.includes("application/json")) {
         throw new Error(`NestJS Backend returned an invalid response (Is it running?). Status: ${res.status}`);
       }
 
       const resData = await res.json();
-      if (!res.ok) throw new Error(resData.message || "Profile creation failed.");
+      if (!res.ok) {
+        if (resData.message && (resData.message.includes("duplicate") || resData.message.includes("already exists"))) {
+          throw new Error("This email or phone number is already registered.");
+        }
+        throw new Error(resData.message || "Profile creation failed.");
+      }
 
-      // STEP 3: REDIRECT VIA SECURE SERVER ACTION
-      await handleLoginRedirect(accessToken);
+      // ==========================================
+      // STEP 3: SUCCESS / CHECK EMAIL
+      // ==========================================
+      const accessToken = authData.access_token || authData.session?.access_token;
       
-    } catch (err: any) {
-  console.error("Full Error Object:", err); // This will show more detail in console
-  setErrorMessage(err.message || "An unexpected error occurred.");
-     }  finally {
+      // If email confirmation is disabled on Supabase, they get a token instantly
+      if (accessToken) {
+        router.push("/operator/dashboard"); 
+      } else {
+        // If email confirmation is enabled, stop here and tell them to check their inbox
+        setSuccessMessage("Account created & files uploaded! Please check your email inbox to verify your account before logging in.");
+      }
+      
+    } catch (error: any) {
+      console.error("Registration Error:", error); 
+      setErrorMessage(error.message || "An unexpected error occurred.");
+    } finally {
       setIsLoading(false);
     }
   }
+
   return (
     <main className={styles.page}>
       <SignupHeader backHref="/signup/operator" />
@@ -165,8 +202,14 @@ export default function OperatorApplication() {
 
           <div className={styles.body}>
             {errorMessage && (
-              <div style={{ color: "red", backgroundColor: "#ffe6e6", padding: "10px", borderRadius: "5px", marginBottom: "15px", fontSize: "14px", textAlign: "center" }}>
+              <div style={{ color: "#d32f2f", backgroundColor: "#ffebee", padding: "12px", borderRadius: "6px", marginBottom: "20px", fontSize: "14px", fontWeight: "500", border: "1px solid #ef9a9a" }}>
                 {errorMessage}
+              </div>
+            )}
+
+            {successMessage && (
+              <div style={{ color: "#1b5e20", backgroundColor: "#e8f5e9", padding: "12px", borderRadius: "6px", marginBottom: "20px", fontSize: "14px", fontWeight: "600", border: "1px solid #c8e6c9" }}>
+                {successMessage}
               </div>
             )}
 
@@ -203,11 +246,11 @@ export default function OperatorApplication() {
                   </Field>
 
                   <Field label="PASSWORD" icon={<LockIcon />} rightIcon={<button type="button" className={styles.iconButton} onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? "Hide password" : "Show password"} disabled={isLoading}><EyeIcon /></button>}>
-                    <input type={showPassword ? "text" : "password"} placeholder="8+ chars, number, special char" value={password} onChange={(event) => setPassword(event.target.value)} pattern="^(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$" required disabled={isLoading} />
+                    <input type={showPassword ? "text" : "password"} placeholder="8+ chars, number, special char" value={password} onChange={(event) => setPassword(event.target.value)} pattern="^(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$" title="At least 8 characters, with at least one number and one special character." required disabled={isLoading} />
                   </Field>
 
                   <Field label="CONFIRM PASSWORD" icon={<LockIcon />} rightIcon={<button type="button" className={styles.iconButton} onClick={() => setShowConfirmPassword(!showConfirmPassword)} aria-label={showConfirmPassword ? "Hide password" : "Show password"} disabled={isLoading}><EyeIcon /></button>}>
-                    <input type={showConfirmPassword ? "text" : "password"} placeholder="Repeat password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} pattern="^(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$" required disabled={isLoading} />
+                    <input type={showConfirmPassword ? "text" : "password"} placeholder="Repeat password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} pattern="^(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$" title="At least 8 characters, with at least one number and one special character." required disabled={isLoading} />
                   </Field>
 
                   <button type="submit" className={`${styles.submit} ${isFormComplete ? styles.submitReady : ""}`} disabled={!isFormComplete || isLoading}>

@@ -2,7 +2,7 @@
 
 import type { FormEvent, ReactNode } from "react";
 import { useState } from "react";
-import { handleLoginRedirect } from "@/actions/auth"; // Added for secure routing
+import { useRouter } from "next/navigation";
 import SignupHeader from "./SignupHeader";
 import styles from "./DriverApplication.module.css";
 
@@ -37,6 +37,8 @@ function formatPhone(digits: string) {
 }
 
 export default function DriverApplication() {
+  const router = useRouter();
+
   const [currentStep, setCurrentStep] = useState<1 | 2>(1);
   const [fullName, setFullName] = useState("");
   const [birthDate, setBirthDate] = useState("");
@@ -55,6 +57,7 @@ export default function DriverApplication() {
   
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [successMessage, setSuccessMessage] = useState("");
 
   const phoneIsValid = phoneDigits.length === 10;
   const emailIsValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(email.trim());
@@ -64,7 +67,10 @@ export default function DriverApplication() {
 
   const handlePersonalInfoSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!isFormComplete) return;
+    if (!isFormComplete) {
+      setErrorMessage("Please complete all fields correctly.");
+      return;
+    }
     setCurrentStep(2);
   };
 
@@ -74,17 +80,35 @@ export default function DriverApplication() {
   async function handleVerificationSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!verificationReady) return;
+    
     setIsLoading(true); 
     setErrorMessage("");
+    setSuccessMessage("");
 
     try {
       const formattedPhone = `+63${phoneDigits}`;
+      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
+      if (!supabaseUrl || !supabaseKey) {
+        throw new Error("Supabase environment variables are missing.");
+      }
+
+      // ==========================================
+      // PRE-CHECK: VERIFY EMAIL & PHONE WITH NESTJS
+      // ==========================================
+      const checkUrl = `http://localhost:3001/api/v1/users/check-user?email=${encodeURIComponent(email)}&phone=${encodeURIComponent(formattedPhone)}`;
+      const userCheckResponse = await fetch(checkUrl);
+      
+      if (!userCheckResponse.ok) {
+        const errorData = await userCheckResponse.json();
+        throw new Error(errorData.message || "This email or phone number is already registered.");
+      }
+
+      // ==========================================
       // STEP 1: SUPABASE REGISTRATION
-      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "YOUR_SUPABASE_URL";
-      const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "YOUR_SUPABASE_ANON_KEY";
-
-      const authResponse = await fetch(`${supabaseUrl}/auth/v1/signup`, {
+      // ==========================================
+      const authResponse = await fetch(`${supabaseUrl}/auth/v1/signup?redirect_to=http://localhost:3000/auth/callback`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -93,40 +117,37 @@ export default function DriverApplication() {
         body: JSON.stringify({
           email: email,
           password: password,
-          full_name: fullName,
-          phone_number: formattedPhone,
-          role: "DRIVER",
+          data: {
+            full_name: fullName,
+            phone_number: formattedPhone,
+            role: "DRIVER",
+          }
         }),
       });
 
       const authData = await authResponse.json();
 
       if (!authResponse.ok) {
-        throw new Error(authData.msg || authData.error_description || "Supabase Auth Failed");
+        throw new Error(authData.msg || authData.error_description || "Supabase Auth Failed.");
       }
 
-      const userId = authData.user?.id || authData.id;
-      if (!userId) {
-        throw new Error("Registration successful, but no User ID received.");
-      }
+      // Supabase gives us the ID immediately, even if email confirmation is required!
+      const userId = authData.id || authData.user?.id;
+      if (!userId) throw new Error("Failed to get User ID from Supabase.");
 
-      // Extract access token for our secure handler
-      const accessToken = authData.access_token || authData.session?.access_token;
-      if (!accessToken) {
-        throw new Error("Registration successful, but no access token received.");
-      }
-
-      // STEP 2: NESTJS PROFILE & FILE UPLOAD
-      // STEP 2: NESTJS PROFILE & FILE UPLOAD
+      // ==========================================
+      // STEP 2: IMMEDIATELY SYNC FILES WITH NESTJS
+      // ==========================================
       const formData = new FormData();
       formData.append("user_id", userId);
-      formData.append("email", email); // <-- ADD THIS: Prisma needs the email!
       formData.append("full_name", fullName);
+      formData.append("email", email); 
       formData.append("phone_number", formattedPhone);
       formData.append("role", "DRIVER"); 
-      formData.append("terms_accepted_at", new Date().toISOString());
       formData.append("date_of_birth", birthDate); 
+      formData.append("terms_accepted_at", new Date().toISOString());
 
+      // Append the driver specific files
       if (driverLicenseFront) formData.append("driverLicenseFront", driverLicenseFront);
       if (driverLicenseBack) formData.append("driverLicenseBack", driverLicenseBack);
       if (vehicleFile) formData.append("vehicleFile", vehicleFile);
@@ -134,16 +155,38 @@ export default function DriverApplication() {
 
       const res = await fetch("http://localhost:3001/api/v1/users/profile", {
         method: "POST",
-        headers: {
-          // <-- ADD THIS: NestJS needs the token to authorize the request
-          "Authorization": `Bearer ${accessToken}` 
-        },
+        // Note: No 'Authorization' header here! NestJS uses the 'user_id' in the FormData.
         body: formData,
       });
-      // STEP 3: REDIRECT VIA SECURE SERVER ACTION
-      await handleLoginRedirect(accessToken);
+
+      const contentType = res.headers.get("content-type");
+      if (!contentType || !contentType.includes("application/json")) {
+        throw new Error(`NestJS Backend returned an invalid response (Is it running?). Status: ${res.status}`);
+      }
+
+      const resData = await res.json();
+      if (!res.ok) {
+        if (resData.message && (resData.message.includes("duplicate") || resData.message.includes("already exists"))) {
+          throw new Error("This email or phone number is already registered.");
+        }
+        throw new Error(resData.message || "Profile creation failed.");
+      }
+
+      // ==========================================
+      // STEP 3: SUCCESS / CHECK EMAIL
+      // ==========================================
+      const accessToken = authData.access_token || authData.session?.access_token;
+      
+      // If email confirmation is disabled on Supabase, they get a token instantly
+      if (accessToken) {
+        router.push("/driver/dashboard"); 
+      } else {
+        // If email confirmation is enabled, stop here and tell them to check their inbox
+        setSuccessMessage("Account created & files uploaded! Please check your email inbox to verify your account before logging in.");
+      }
       
     } catch (err: any) {
+      console.error("Registration Error:", err);
       setErrorMessage(err.message || "An unexpected error occurred.");
     } finally {
       setIsLoading(false);
@@ -162,8 +205,14 @@ export default function DriverApplication() {
 
           <div className={styles.body}>
             {errorMessage && (
-              <div style={{ color: "red", backgroundColor: "#ffe6e6", padding: "10px", borderRadius: "5px", marginBottom: "15px", fontSize: "14px", textAlign: "center" }}>
+              <div style={{ color: "#d32f2f", backgroundColor: "#ffebee", padding: "12px", borderRadius: "6px", marginBottom: "20px", fontSize: "14px", fontWeight: "500", border: "1px solid #ef9a9a" }}>
                 {errorMessage}
+              </div>
+            )}
+
+            {successMessage && (
+              <div style={{ color: "#1b5e20", backgroundColor: "#e8f5e9", padding: "12px", borderRadius: "6px", marginBottom: "20px", fontSize: "14px", fontWeight: "600", border: "1px solid #c8e6c9" }}>
+                {successMessage}
               </div>
             )}
             
@@ -188,15 +237,15 @@ export default function DriverApplication() {
                     </span>
                   </label>
                   <Field label="EMAIL" icon={<MailIcon />}>
-                    <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="juan@example.com" required disabled={isLoading} />
+                    <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="juan@example.com" pattern="^[^\s@]+@[^\s@]+\.[^\s@]+$" title="Email must be in a valid format: name@domain.tld" required disabled={isLoading} />
                   </Field>
                   <Field label="PASSWORD" icon={<LockIcon />} rightIcon={<button type="button" className={styles.iconButton} onClick={() => setShowPassword(!showPassword)} disabled={isLoading}><EyeIcon /></button>}>
-                    <input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••••" required disabled={isLoading} />
+                    <input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} placeholder="8+ chars, number, special char" pattern="^(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$" title="At least 8 characters, with at least one number and one special character." required disabled={isLoading} />
                   </Field>
                   <Field label="CONFIRM PASSWORD" icon={<LockIcon />} rightIcon={<button type="button" className={styles.iconButton} onClick={() => setShowConfirmPassword(!showConfirmPassword)} disabled={isLoading}><EyeIcon /></button>}>
-                    <input type={showConfirmPassword ? "text" : "password"} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} placeholder="••••••••" required disabled={isLoading} />
+                    <input type={showConfirmPassword ? "text" : "password"} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} placeholder="Repeat password" pattern="^(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$" title="At least 8 characters, with at least one number and one special character." required disabled={isLoading} />
                   </Field>
-                  <button type="submit" className={`${styles.submit} ${isFormComplete ? styles.submitReady : ""}`}>PROCEED TO DOCUMENTS</button>
+                  <button type="submit" className={`${styles.submit} ${isFormComplete ? styles.submitReady : ""}`} disabled={isLoading || !isFormComplete}>PROCEED TO DOCUMENTS</button>
                 </form>
               </>
             ) : (
